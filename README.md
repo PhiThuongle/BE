@@ -8,4 +8,4 @@ Lược đồ BE (OpenSSL, secp256r1), dựa trên repo gốc https://github.com
 - Chi tiết: `HUONG_DAN.md`. Các sửa đổi so với repo gốc: `BE/src/fixes.patch`.
 
 > Lược đồ **MTBE** (Le et al., RELIC/BLS12-381, Bảng 4) đã tách sang repo riêng:
-> https://github.com/PhiThuongle/MTBE
+> https://github.com/PhiThuongle/MBTE
