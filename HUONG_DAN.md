@@ -1,3 +1,5 @@
+> **Lưu ý:** phần MTBE (Le et al., Bảng 4) đã tách sang repo riêng https://github.com/PhiThuongle/MTBE — các hướng dẫn MTBE dưới đây áp dụng cho repo đó.
+
 # Thực nghiệm BE (Bảng 3) và MTBE (Bảng 4)
 
 ```
