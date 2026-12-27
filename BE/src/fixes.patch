@@ -1,0 +1,722 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index cb4f3f6..8a62b15 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -10,7 +10,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
+ ###############################################################
+ 
+ if(MSVC)
+-    add_compile_options(/W4)
++    add_compile_options(/W4 /utf-8)
+ else()
+     add_compile_options(-Wall -Wextra -O3)
+ endif()
+@@ -26,7 +26,7 @@ find_package(OpenSSL REQUIRED)
+ ###############################################################
+ 
+ include_directories(
+-    include
++    ${PROJECT_SOURCE_DIR}
+ )
+ 
+ ###############################################################
+@@ -34,19 +34,17 @@ include_directories(
+ ###############################################################
+ 
+ set(SOURCES
+-
+-    src/main.cpp
+-
+-    src/setup.cpp
+-    src/keygen.cpp
+-    src/encrypt.cpp
+-    src/partial_decrypt.cpp
+-    src/collaborative_decrypt.cpp
+-
+-    src/ecc.cpp
+-    src/util.cpp
+-    src/lss.cpp
++    main.cpp
++    Setup.cpp
++    KeyGen.cpp
++    Encrypt.cpp
++    partial_decrypt.cpp
++    collaborative_decrypt.cpp
++    ecc.cpp
++    util.cpp
++    lss.cpp
+ )
++# be.cpp is an older, incompatible version of the API and is not built.
+ 
+ ###############################################################
+ # Executable
+@@ -68,6 +66,10 @@ target_link_libraries(
+     OpenSSL::Crypto
+ )
+ 
++if(WIN32)
++    target_link_libraries(BroadcastEncryption ws2_32 crypt32 bcrypt)
++endif()
++
+ ###############################################################
+ # Output
+ ###############################################################
+@@ -78,4 +80,18 @@ set_target_properties(
+ 
+     RUNTIME_OUTPUT_DIRECTORY
+     ${PROJECT_SOURCE_DIR}/bin
+-)
+\ No newline at end of file
++)
++
++###############################################################
++# Benchmark (Table 3)
++###############################################################
++
++add_executable(bench_be
++    bench_be.cpp
++    Setup.cpp KeyGen.cpp Encrypt.cpp partial_decrypt.cpp collaborative_decrypt.cpp
++    ecc.cpp util.cpp lss.cpp)
++target_link_libraries(bench_be OpenSSL::SSL OpenSSL::Crypto)
++if(WIN32)
++    target_link_libraries(bench_be ws2_32 crypt32 bcrypt)
++endif()
++set_target_properties(bench_be PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_SOURCE_DIR}/bin)
+diff --git a/Encrypt.cpp b/Encrypt.cpp
+index af568a2..1d99c72 100644
+--- a/Encrypt.cpp
++++ b/Encrypt.cpp
+@@ -18,6 +18,15 @@ namespace BE
+ bool BroadcastEncryption::Encrypt(
+         const std::string& policy,
+         Header& header)
++{
++    SessionKey unused;
++    return Encrypt(policy, header, unused);
++}
++
++bool BroadcastEncryption::Encrypt(
++        const std::string& policy,
++        Header& header,
++        SessionKey& session)
+ {
+     //----------------------------------------------------------
+     // Check system
+@@ -50,7 +59,7 @@ bool BroadcastEncryption::Encrypt(
+     //      K = g^s
+     //----------------------------------------------------------
+ 
+-    SessionKey session;
++
+ 
+     session.K =
+         GeneratorMul(
+@@ -143,4 +152,4 @@ bool BroadcastEncryption::Encrypt(
+     return true;
+ }
+ 
+-}
+\ No newline at end of file
++}
+\ No newline at end of file
+diff --git a/be.h b/be.h
+index 2fe876d..59c415d 100644
+--- a/be.h
++++ b/be.h
+@@ -53,9 +53,14 @@ public:
+ 
+     bool Encrypt(
+             const std::string& policy,
+-            const std::vector<User>& users,
+             Header& header);
+ 
++    // Same as above, but also returns K = g^s (for verification / benchmarks)
++    bool Encrypt(
++            const std::string& policy,
++            Header& header,
++            SessionKey& sessionKey);
++
+     /*----------------------------------------------------------
+         Partial Decryption
+     ----------------------------------------------------------*/
+@@ -65,6 +70,13 @@ public:
+             const User& user,
+             PartialKey& partialKey);
+ 
++    // Partial decryption for an explicit set of collaborating user IDs
++    bool PartialDecrypt(
++            const Header& header,
++            const User& user,
++            const std::vector<uint32_t>& collaborators,
++            PartialKey& partialKey);
++
+     /*----------------------------------------------------------
+         Collaborative Decryption
+     ----------------------------------------------------------*/
+@@ -141,6 +153,11 @@ private:
+     bool VerifyPartialKey(
+             const PartialKey& partialKey) const;
+ 
++public:
++    bool VerifyPartialKeyList(
++            const std::vector<PartialKey>& partialKeys);
++private:
++
+     /*==========================================================
+         Serialization Helpers
+     ==========================================================*/
+@@ -176,4 +193,4 @@ bool VerifyPartialKeyList(
+ 
+ } // namespace BE
+ 
+-#endif
+\ No newline at end of file
++#endif
+\ No newline at end of file
+diff --git a/ecc.cpp b/ecc.cpp
+index 1533bcc..b2b77ea 100644
+--- a/ecc.cpp
++++ b/ecc.cpp
+@@ -132,7 +132,7 @@ ECCContext::Order() const
+     return order_;
+ }
+ 
+-} // namespace BE
++// (removed premature namespace close)
+ /*==============================================================
+     Random Scalar
+ ==============================================================*/
+@@ -379,6 +379,17 @@ ECPoint_ptr PointMul(
+ 
+ /*-------------------------------------------------------------*/
+ 
++ECPoint_ptr PointInfinity(
++        const ECCContext& ecc)
++{
++    ECPoint_ptr P(EC_POINT_new(ecc.Group()), EC_POINT_free);
++    if(P && EC_POINT_set_to_infinity(ecc.Group(), P.get()) != 1)
++        P.reset();
++    return P;
++}
++
++/*-------------------------------------------------------------*/
++
+ ECPoint_ptr PointAdd(
+         const ECCContext& ecc,
+         const EC_POINT* P,
+@@ -1119,4 +1130,4 @@ ScalarVectorAdd(
+     return result;
+ }
+ 
+-} // namespace BE
+\ No newline at end of file
++} // namespace BE
+\ No newline at end of file
+diff --git a/ecc.h b/ecc.h
+index 8414ec5..8e8edb0 100644
+--- a/ecc.h
++++ b/ecc.h
+@@ -122,6 +122,9 @@ ECPoint_ptr PointMul(
+         const EC_POINT* P,
+         const BIGNUM* k);
+ 
++ECPoint_ptr PointInfinity(
++        const ECCContext& ecc);
++
+ ECPoint_ptr PointAdd(
+         const ECCContext& ecc,
+         const EC_POINT* P,
+@@ -204,4 +207,4 @@ ECPoint_ptr MultiPointAdd(
+ 
+ } // namespace BE
+ 
+-#endif
+\ No newline at end of file
++#endif
+\ No newline at end of file
+diff --git a/lss.cpp b/lss.cpp
+index dc0521b..d146183 100644
+--- a/lss.cpp
++++ b/lss.cpp
+@@ -10,6 +10,7 @@
+ #include "util.h"
+ 
+ #include <stack>
++#include <algorithm>
+ #include <queue>
+ #include <cctype>
+ #include <iostream>
+@@ -190,7 +191,7 @@ Lexer::Tokenize()
+     return tokens;
+ }
+ 
+-} // namespace BE
++// (removed premature namespace close)
+ /*==============================================================
+     AccessNode
+ ==============================================================*/
+@@ -660,6 +661,21 @@ bool LSSGenerator::Generate(
+     ParsePolicy
+ ==============================================================*/
+ 
++static void NumberLeavesSimple(
++        const std::shared_ptr<AccessNode>& node,
++        int& counter)
++{
++    if(node == nullptr)
++        return;
++    if(node->IsLeaf())
++    {
++        node->row = counter++;   // same order as LSSGenerator::NumberLeaves
++        return;
++    }
++    NumberLeavesSimple(node->left, counter);
++    NumberLeavesSimple(node->right, counter);
++}
++
+ bool ParsePolicy(
+         const std::string& policy,
+         std::shared_ptr<AccessNode>& root)
+@@ -676,6 +692,9 @@ bool ParsePolicy(
+         root =
+             parser.Parse();
+ 
++        int counter = 0;
++        NumberLeavesSimple(root, counter);
++
+         return root != nullptr;
+     }
+     catch(...)
+@@ -850,7 +869,9 @@ bool ReconstructionCoefficients(
+ 
+     for(size_t i = 0; i < m; ++i)
+     {
+-        A[i].resize(n + 1);
++        A[i].reserve(n + 1);
++        for(size_t k = 0; k < n + 1; ++k)
++            A[i].emplace_back(nullptr, BN_free);
+ 
+         for(size_t j = 0; j < n; ++j)
+         {
+@@ -1395,4 +1416,6 @@ void PrintLSSMatrix(
+         std::cout
+             << std::endl;
+     }
+-}
+\ No newline at end of file
++}
++
++} // namespace BE
+diff --git a/lss.h b/lss.h
+index 7a93e1a..a6480d7 100644
+--- a/lss.h
++++ b/lss.h
+@@ -217,10 +217,15 @@ std::vector<std::string>
+ ExtractAttributes(
+         const std::shared_ptr<AccessNode>& root);
+ 
++bool FindMinimalSatisfiedRows(
++        const std::shared_ptr<AccessNode>& root,
++        const std::vector<std::string>& attributes,
++        std::vector<int>& rows);
++
+ void PrintTree(
+         const std::shared_ptr<AccessNode>& root,
+         int depth = 0);
+ 
+ } // namespace BE
+ 
+-#endif
+\ No newline at end of file
++#endif
+\ No newline at end of file
+diff --git a/main.cpp b/main.cpp
+index 3d96160..86ba8e2 100644
+--- a/main.cpp
++++ b/main.cpp
+@@ -71,7 +71,8 @@ int main()
+ 
+     Header header;
+ 
+-    if(!be.Encrypt(policy, header))
++    SessionKey original;
++    if(!be.Encrypt(policy, header, original))
+     {
+         std::cout << "Encryption failed.\n";
+         return -1;
+@@ -132,9 +133,18 @@ int main()
+         *be.GetPublicParameters().ecc,
+         session.K.get());
+ 
++    bool match = PointEqual(
++        *be.GetPublicParameters().ecc,
++        original.K.get(),
++        session.K.get());
++    std::cout << "\nRecovered key == encrypted key: "
++              << (match ? "YES" : "NO") << "\n";
++    if(!match)
++        return -1;
++
+     std::cout << "\n========================================\n";
+     std::cout << " Demo Finished Successfully\n";
+     std::cout << "========================================\n";
+ 
+     return 0;
+-}
+\ No newline at end of file
++}
+\ No newline at end of file
+diff --git a/partial_decrypt.cpp b/partial_decrypt.cpp
+index 5685471..dc9ff38 100644
+--- a/partial_decrypt.cpp
++++ b/partial_decrypt.cpp
+@@ -19,6 +19,23 @@ bool BroadcastEncryption::PartialDecrypt(
+         const Header& header,
+         const User& user,
+         PartialKey& partial)
++{
++    // Default: assume every user named in the policy collaborates.
++    // The DFS then picks the same minimal satisfying set for everyone.
++    std::shared_ptr<AccessNode> root;
++    if(!ParsePolicy(header.policy, root))
++        return false;
++    std::vector<uint32_t> ids;
++    for(const auto& a : ExtractAttributes(root))
++        ids.push_back(static_cast<uint32_t>(std::stoul(a)));
++    return PartialDecrypt(header, user, ids, partial);
++}
++
++bool BroadcastEncryption::PartialDecrypt(
++        const Header& header,
++        const User& user,
++        const std::vector<uint32_t>& collaborators,
++        PartialKey& partial)
+ {
+     //----------------------------------------------------------
+     // Check
+@@ -49,8 +66,8 @@ bool BroadcastEncryption::PartialDecrypt(
+ 
+     std::vector<std::string> attrs;
+ 
+-    attrs.push_back(
+-        std::to_string(user.id));
++    for(uint32_t id : collaborators)
++        attrs.push_back(std::to_string(id));
+ 
+     //----------------------------------------------------------
+     // Policy satisfied?
+@@ -150,4 +167,4 @@ bool BroadcastEncryption::VerifyPartialKey(
+             partial.D.get());
+ }
+ 
+-}
+\ No newline at end of file
++}
+\ No newline at end of file
+diff --git a/types.h b/types.h
+index c74328b..58c572b 100644
+--- a/types.h
++++ b/types.h
+@@ -24,187 +24,89 @@ using BN_ptr =
+ using ECPoint_ptr =
+     std::unique_ptr<EC_POINT, decltype(&EC_POINT_free)>;
+ 
+-/*==============================================================
+-    Public Key Entry
+-==============================================================*/
+ 
+-struct PublicKeyEntry
+-{
+-    uint32_t id;
++using ECPoint_sptr = std::shared_ptr<EC_POINT>;
+ 
++/*  Public-key directory entry  */
++struct PublicKey
++{
++    uint32_t id = 0;
+     std::string name;
+-
+-    EC_POINT* pk;
+-
+-    PublicKeyEntry()
+-        : id(0),
+-          pk(nullptr)
+-    {
+-    }
++    ECPoint_sptr pk;
+ };
++using PublicKeyEntry = PublicKey;
+ 
+-/*==============================================================
+-    Public Parameters
+-==============================================================*/
+-
++/*  Public parameters  */
+ struct PublicParameters
+ {
+     std::shared_ptr<ECCContext> ecc;
+-
+-    EC_POINT* G;
+-
+-    BIGNUM* order;
+-
+-    /*
+-        Public-key directory
+-    */
+-
+-    std::unordered_map<
+-            uint32_t,
+-            PublicKeyEntry> directory;
+-
+-    PublicParameters()
+-        : G(nullptr),
+-          order(nullptr)
+-    {
+-    }
++    ECPoint_ptr G{nullptr, EC_POINT_free};
++    BN_ptr order{nullptr, BN_free};
++    std::unordered_map<uint32_t, PublicKey> directory;
+ };
+ 
+-/*==============================================================
+-    User
+-==============================================================*/
+-
++/*  User  */
+ struct User
+ {
+-    uint32_t id;
+-
++    uint32_t id = 0;
+     std::string name;
+-
+-    /*
+-        Secret key
+-    */
+-
+-    BIGNUM* sk;
+-
+-    /*
+-        Public key
+-    */
+-
+-    EC_POINT* pk;
+-
+-    User()
+-        : id(0),
+-          sk(nullptr),
+-          pk(nullptr)
+-    {
+-    }
++    BN_ptr sk{nullptr, BN_free};          // a_u
++    ECPoint_ptr pk{nullptr, EC_POINT_free}; // g^{a_u}
+ };
+ 
+-/*==============================================================
+-    LSS Matrix
+-==============================================================*/
+-
++/*  LSS matrix (entries owned by the matrix)  */
+ struct LSSMatrix
+ {
+-    std::vector<
+-        std::vector<BN_ptr>> matrix;
+-
++    std::vector<std::vector<BIGNUM*>> matrix;
+     std::vector<std::string> rho;
+ 
++    LSSMatrix() = default;
++    LSSMatrix(const LSSMatrix&) = delete;
++    LSSMatrix& operator=(const LSSMatrix&) = delete;
++    ~LSSMatrix() { Clear(); }
++
+     void Clear()
+     {
++        for(auto& row : matrix)
++            for(auto* b : row)
++                if(b) BN_free(b);
+         matrix.clear();
+         rho.clear();
+     }
+-
+-    size_t Rows() const
+-    {
+-        return matrix.size();
+-    }
+-
+-    size_t Cols() const
+-    {
+-        if(matrix.empty())
+-            return 0;
+-
+-        return matrix[0].size();
+-    }
++    size_t Rows() const { return matrix.size(); }
++    size_t Cols() const { return matrix.empty() ? 0 : matrix[0].size(); }
+ };
+ 
+-/*==============================================================
+-    Header
+-==============================================================*/
+-
++/*  Header (ciphertext)  */
+ struct Header
+ {
+-    /*
+-        Ciphertext components
+-
+-        Ci=g^{λi·aρ(i)}
+-    */
+-
+-    std::vector<EC_POINT*> C;
+-
+-    /*
+-        LSS
+-    */
+-
++    std::vector<ECPoint_ptr> C;   // C_i = PK_{rho(i)}^{lambda_i}
+     LSSMatrix matrix;
+-
+-    /*
+-        Target groups
+-    */
+-
+-    std::vector<
+-        std::vector<uint32_t>> groups;
++    std::string policy;
++    std::unordered_map<uint32_t, PublicKey> directory;
+ 
+     void Clear()
+     {
+-        for(auto p : C)
+-        {
+-            if(p)
+-                EC_POINT_free(p);
+-        }
+-
+         C.clear();
+-
+         matrix.Clear();
+-
+-        groups.clear();
++        policy.clear();
++        directory.clear();
+     }
+ };
+ 
+-/*==============================================================
+-    Partial Session Key
+-==============================================================*/
+-
++/*  Partial decryption  */
+ struct PartialKey
+ {
+-    uint32_t id;
+-
+-    EC_POINT* value;
+-
+-    PartialKey()
+-        : id(0),
+-          value(nullptr)
+-    {
+-    }
++    uint32_t id = 0;
++    ECPoint_ptr D{nullptr, EC_POINT_free};
+ };
+ 
+-/*==============================================================
+-    Session Key
+-==============================================================*/
+-
++/*  Session key  */
+ struct SessionKey
+ {
+-    EC_POINT* K;
+-
+-    SessionKey()
+-        : K(nullptr)
+-    {
+-    }
++    ECPoint_ptr K{nullptr, EC_POINT_free};
+ };
+ 
+ }
+ 
+-#endif
+\ No newline at end of file
++#endif
+\ No newline at end of file
+diff --git a/util.cpp b/util.cpp
+index 53b7544..cd9fe62 100644
+--- a/util.cpp
++++ b/util.cpp
+@@ -12,6 +12,11 @@
+ #include <openssl/err.h>
+ 
+ #include <fstream>
++#include <iostream>
++#include <functional>
++#include <numeric>
++#include <random>
++#include <filesystem>
+ #include <sstream>
+ #include <iomanip>
+ #include <algorithm>
+@@ -183,7 +188,7 @@ std::string NormalizeHex(
+     return result;
+ }
+ 
+-} // namespace BE
++// (removed premature namespace close)
+ /*==============================================================
+     String Utility
+ ==============================================================*/
+@@ -1651,45 +1656,4 @@ bool CompareBN(
+     return BN_cmp(a,b)==0;
+ }
+ 
+-/*-------------------------------------------------------------
+-    CopyScalar
+---------------------------------------------------------------*/
+-
+-BN_ptr CopyScalar(
+-        const BIGNUM* bn)
+-{
+-    if(bn == nullptr)
+-    {
+-        return BN_ptr(
+-                nullptr,
+-                BN_free);
+-    }
+-
+-    return BN_ptr(
+-            BN_dup(bn),
+-            BN_free);
+-}
+-
+-/*-------------------------------------------------------------
+-    CopyPoint
+---------------------------------------------------------------*/
+-
+-ECPoint_ptr CopyPoint(
+-        const ECCContext& ecc,
+-        const EC_POINT* point)
+-{
+-    if(point == nullptr)
+-    {
+-        return ECPoint_ptr(
+-                nullptr,
+-                EC_POINT_free);
+-    }
+-
+-    return ECPoint_ptr(
+-            EC_POINT_dup(
+-                point,
+-                ecc.Group()),
+-            EC_POINT_free);
+-}
+-
+-} // namespace BE
+\ No newline at end of file
++} // namespace BE
+\ No newline at end of file
