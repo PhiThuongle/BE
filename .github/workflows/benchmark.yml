@@ -19,9 +19,9 @@ jobs:
       - name: Build & chay BE (Bang 3)
         run: |
           RUNS="${{ github.event.inputs.runs || '10' }}"
-          cmake -S BE/src -B /tmp/be && cmake --build /tmp/be -j2
+          cmake -S src -B /tmp/be && cmake --build /tmp/be -j2
           mkdir -p results
-          ./BE/src/bin/bench_be "$RUNS" results/BE_table3_results.csv
+          ./src/bin/bench_be "$RUNS" results/BE_table3_results.csv
       - name: Tai ket qua len (artifact)
         uses: actions/upload-artifact@v4
         with:
